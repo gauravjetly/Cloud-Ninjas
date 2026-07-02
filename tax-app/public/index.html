@@ -1,0 +1,669 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Tax Savings App</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4/dist/chart.umd.min.js"></script>
+  <style>
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }
+    .nav-item { transition: all 0.15s; }
+    .nav-item:hover { background: rgba(255,255,255,0.1); }
+    .nav-item.active { background: rgba(99,102,241,0.8); }
+    .card { background: #fff; border-radius: 12px; box-shadow: 0 1px 3px rgba(0,0,0,.08), 0 1px 2px rgba(0,0,0,.06); }
+    input, select { outline: none; }
+    input:focus, select:focus { box-shadow: 0 0 0 3px rgba(99,102,241,.2); }
+    .badge-high   { background:#fef2f2; color:#dc2626; }
+    .badge-medium { background:#fffbeb; color:#d97706; }
+    .badge-low    { background:#f0fdf4; color:#16a34a; }
+    ::-webkit-scrollbar { width: 6px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 3px; }
+  </style>
+</head>
+<body class="bg-slate-50">
+<div id="root"></div>
+
+<script type="text/babel">
+const { useState, useEffect, useRef, useCallback } = React;
+
+// ── Helpers ────────────────────────────────────────────────────────────────
+const fmt  = n => new Intl.NumberFormat('en-US',{style:'currency',currency:'USD',maximumFractionDigits:0}).format(n||0);
+const fmtD = n => new Intl.NumberFormat('en-US',{style:'currency',currency:'USD',minimumFractionDigits:0,maximumFractionDigits:0}).format(n||0);
+const pct  = n => ((n||0)*100).toFixed(1)+'%';
+
+async function api(path, method='GET', body) {
+  const r = await fetch(path, {
+    method,
+    headers: {'Content-Type':'application/json'},
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (!r.ok) { const e = await r.json(); throw new Error(e.error || 'Request failed'); }
+  return r.json();
+}
+
+const INCOME_CATS = [
+  {value:'w2',      label:'W-2 Salary'},
+  {value:'1099',    label:'1099 / Freelance'},
+  {value:'business',label:'Business Income'},
+  {value:'cap_gain_lt',label:'Capital Gains (Long-term)'},
+  {value:'cap_gain_st',label:'Capital Gains (Short-term)'},
+  {value:'dividends',label:'Dividends'},
+  {value:'rental',  label:'Rental Income'},
+  {value:'social_security',label:'Social Security'},
+  {value:'other',   label:'Other'},
+];
+
+const DED_CATS = [
+  {value:'mortgage',  label:'Mortgage Interest'},
+  {value:'salt',      label:'State & Local Taxes (SALT)'},
+  {value:'charitable',label:'Charitable Donations'},
+  {value:'medical',   label:'Medical Expenses'},
+  {value:'student_loan',label:'Student Loan Interest'},
+  {value:'home_office',label:'Home Office'},
+  {value:'business',  label:'Business Expenses'},
+  {value:'education', label:'Education Expenses'},
+  {value:'childcare', label:'Child & Dependent Care'},
+  {value:'other',     label:'Other'},
+];
+
+const catLabel = (cats, val) => (cats.find(c=>c.value===val)||{label:val}).label;
+const PRIORITY_COLOR = {high:'badge-high',medium:'badge-medium',low:'badge-low'};
+
+// ── Sidebar ────────────────────────────────────────────────────────────────
+function Sidebar({view, setView}) {
+  const items = [
+    {id:'dashboard', icon:'📊', label:'Dashboard'},
+    {id:'income',    icon:'💰', label:'Income'},
+    {id:'deductions',icon:'✂️',  label:'Deductions'},
+    {id:'profile',   icon:'⚙️',  label:'Profile'},
+    {id:'analysis',  icon:'📈', label:'Tax Analysis'},
+  ];
+  return (
+    <aside className="fixed left-0 top-0 h-full w-56 bg-slate-900 flex flex-col z-10">
+      <div className="px-5 py-6 border-b border-slate-700">
+        <div className="text-white font-bold text-lg leading-tight">💸 TaxSaver</div>
+        <div className="text-slate-400 text-xs mt-1">2025 Tax Year</div>
+      </div>
+      <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
+        {items.map(({id,icon,label}) => (
+          <button key={id} onClick={()=>setView(id)}
+            className={`nav-item w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium text-left ${view===id?'active text-white':'text-slate-300'}`}>
+            <span className="text-base">{icon}</span> {label}
+          </button>
+        ))}
+      </nav>
+      <div className="px-4 py-4 border-t border-slate-700 text-slate-500 text-xs">
+        All data stored locally.
+      </div>
+    </aside>
+  );
+}
+
+// ── Summary Card ───────────────────────────────────────────────────────────
+function SCard({title, value, sub, color='indigo'}) {
+  const colors = {
+    indigo:'from-indigo-500 to-indigo-600',
+    red:'from-rose-500 to-rose-600',
+    green:'from-emerald-500 to-emerald-600',
+    amber:'from-amber-500 to-amber-600',
+  };
+  return (
+    <div className={`card bg-gradient-to-br ${colors[color]} text-white p-5`}>
+      <div className="text-white/70 text-xs font-semibold uppercase tracking-wider mb-2">{title}</div>
+      <div className="text-3xl font-bold">{value}</div>
+      {sub && <div className="text-white/75 text-sm mt-1">{sub}</div>}
+    </div>
+  );
+}
+
+// ── Donut Chart ────────────────────────────────────────────────────────────
+function DonutChart({summary}) {
+  const ref = useRef(null);
+  const chartRef = useRef(null);
+
+  useEffect(() => {
+    if (!ref.current || !summary) return;
+    const takeHome = Math.max(0, summary.grossIncome - summary.fedTax - summary.preTax - (summary.useItemized ? summary.totalItemized : 0));
+    const data = {
+      labels: ['Federal Tax','Pre-Tax Contributions','Deductions Used','Take-Home'],
+      datasets:[{
+        data: [
+          Math.max(0, summary.fedTax),
+          Math.max(0, summary.preTax),
+          Math.max(0, summary.dedUsed - summary.preTax),
+          Math.max(0, takeHome),
+        ],
+        backgroundColor: ['#f43f5e','#6366f1','#3b82f6','#10b981'],
+        borderWidth: 0,
+        hoverOffset: 6,
+      }]
+    };
+    if (chartRef.current) chartRef.current.destroy();
+    chartRef.current = new Chart(ref.current, {
+      type:'doughnut',
+      data,
+      options:{
+        cutout:'68%',
+        plugins:{
+          legend:{position:'right',labels:{font:{size:12},padding:16,usePointStyle:true}},
+          tooltip:{callbacks:{label:ctx=>' '+fmt(ctx.parsed)}},
+        },
+        animation:{duration:400},
+      }
+    });
+    return () => { if (chartRef.current) chartRef.current.destroy(); };
+  }, [summary]);
+
+  return (
+    <div className="card p-5">
+      <h3 className="font-semibold text-slate-700 mb-4">Income Breakdown</h3>
+      {summary && summary.grossIncome > 0
+        ? <canvas ref={ref} height={180}/>
+        : <div className="h-44 flex items-center justify-center text-slate-400 text-sm">Add income to see breakdown</div>
+      }
+    </div>
+  );
+}
+
+// ── Bracket Bar ────────────────────────────────────────────────────────────
+function BracketBar({brackets}) {
+  if (!brackets || !brackets.length) return null;
+  const colors = ['#c7d2fe','#a5b4fc','#818cf8','#6366f1','#4f46e5','#4338ca','#3730a3'];
+  const total = brackets.reduce((s,b)=>s+b.income,0);
+  return (
+    <div>
+      <div className="flex rounded-lg overflow-hidden h-5 mb-3">
+        {brackets.map((b,i)=>(
+          <div key={i} style={{width:pct(b.income/total),background:colors[i]}} title={`${(b.rate*100).toFixed(0)}% bracket: ${fmt(b.income)}`}/>
+        ))}
+      </div>
+      <div className="space-y-2">
+        {brackets.map((b,i)=>(
+          <div key={i} className="flex items-center gap-3 text-sm">
+            <span className="w-3 h-3 rounded-sm flex-shrink-0" style={{background:colors[i]}}/>
+            <span className="text-slate-600 w-12">{(b.rate*100).toFixed(0)}%</span>
+            <span className="text-slate-500 flex-1">{fmt(b.from)} – {b.to===Infinity?'∞':fmt(b.to)}</span>
+            <span className="font-medium text-slate-700">{fmt(b.income)}</span>
+            <span className="text-rose-500 w-20 text-right">= {fmt(b.tax)}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// ── Opportunity Card ───────────────────────────────────────────────────────
+function OppCard({opp}) {
+  return (
+    <div className="card p-4 border-l-4" style={{borderLeftColor: opp.priority==='high'?'#ef4444':opp.priority==='medium'?'#f59e0b':'#22c55e'}}>
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex-1 min-w-0">
+          <div className="flex items-center gap-2 flex-wrap mb-1">
+            <span className="font-semibold text-slate-800 text-sm">{opp.title}</span>
+            <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${PRIORITY_COLOR[opp.priority]}`}>{opp.priority}</span>
+            <span className="text-xs bg-slate-100 text-slate-600 px-2 py-0.5 rounded-full">{opp.category}</span>
+          </div>
+          <p className="text-slate-500 text-xs mb-2">{opp.description}</p>
+          <div className="flex items-center gap-2">
+            <span className="text-slate-400 text-xs">→</span>
+            <span className="text-slate-600 text-xs italic">{opp.action}</span>
+          </div>
+        </div>
+        {opp.savings > 0 && (
+          <div className="text-right flex-shrink-0">
+            <div className="text-emerald-600 font-bold text-lg">{fmt(opp.savings)}</div>
+            <div className="text-slate-400 text-xs">potential savings</div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ── Add Entry Form ─────────────────────────────────────────────────────────
+function AddForm({cats, onAdd, placeholder}) {
+  const [label, setLabel] = useState('');
+  const [amount, setAmount] = useState('');
+  const [cat, setCat] = useState(cats[0].value);
+  const [err, setErr] = useState('');
+
+  async function submit(e) {
+    e.preventDefault();
+    setErr('');
+    const amt = parseFloat(amount.replace(/,/g,''));
+    if (!label.trim()) return setErr('Please enter a description.');
+    if (isNaN(amt) || amt <= 0) return setErr('Please enter a valid amount.');
+    try {
+      await onAdd({label:label.trim(), amount:amt, category:cat});
+      setLabel(''); setAmount('');
+    } catch(ex) { setErr(ex.message); }
+  }
+
+  return (
+    <form onSubmit={submit} className="card p-4 mb-4">
+      <div className="flex flex-wrap gap-3">
+        <input
+          value={label} onChange={e=>setLabel(e.target.value)}
+          placeholder={placeholder||'Description'}
+          className="flex-1 min-w-48 border border-slate-200 rounded-lg px-3 py-2 text-sm"
+        />
+        <input
+          value={amount} onChange={e=>setAmount(e.target.value)}
+          placeholder="Amount $"
+          className="w-36 border border-slate-200 rounded-lg px-3 py-2 text-sm"
+        />
+        <select value={cat} onChange={e=>setCat(e.target.value)}
+          className="border border-slate-200 rounded-lg px-3 py-2 text-sm bg-white">
+          {cats.map(c=><option key={c.value} value={c.value}>{c.label}</option>)}
+        </select>
+        <button type="submit"
+          className="bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-lg text-sm font-medium transition-colors">
+          Add
+        </button>
+      </div>
+      {err && <p className="text-rose-500 text-xs mt-2">{err}</p>}
+    </form>
+  );
+}
+
+// ── Entry Row ──────────────────────────────────────────────────────────────
+function EntryRow({entry, cats, onDelete}) {
+  return (
+    <div className="flex items-center gap-3 py-3 border-b border-slate-100 last:border-0">
+      <div className="flex-1 min-w-0">
+        <div className="font-medium text-slate-700 text-sm truncate">{entry.label}</div>
+        <div className="text-slate-400 text-xs">{catLabel(cats, entry.category)}</div>
+      </div>
+      <div className="font-semibold text-slate-800">{fmt(entry.amount)}</div>
+      <button onClick={()=>onDelete(entry.id)}
+        className="text-slate-300 hover:text-rose-400 transition-colors text-lg leading-none px-1"
+        title="Delete">×</button>
+    </div>
+  );
+}
+
+// ── VIEWS ──────────────────────────────────────────────────────────────────
+
+function Dashboard({summary, setView}) {
+  if (!summary) return <div className="text-center py-20 text-slate-400">Loading…</div>;
+  const top = summary.opportunities.filter(o=>o.savings>0).slice(0,3);
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-2xl font-bold text-slate-800">Dashboard</h1>
+        <p className="text-slate-500 text-sm mt-1">2025 tax year · federal estimate only</p>
+      </div>
+
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <SCard title="Gross Income"      value={fmt(summary.grossIncome)}    sub="Total all sources"    color="indigo"/>
+        <SCard title="Est. Federal Tax"  value={fmt(summary.fedTax)}         sub={`Eff. rate ${pct(summary.effRate)}`} color="red"/>
+        <SCard title="Potential Savings" value={fmt(summary.potentialSavings)} sub="Identified opportunities" color="green"/>
+        <SCard title="Marginal Rate"     value={pct(summary.marginalRate)}   sub="Your top bracket"     color="amber"/>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <DonutChart summary={summary}/>
+        <div className="card p-5">
+          <h3 className="font-semibold text-slate-700 mb-4">Tax Calculation Summary</h3>
+          <div className="space-y-2 text-sm">
+            {[
+              ['Gross Income',                  summary.grossIncome,        'text-slate-700'],
+              ['Pre-Tax Contributions',          -summary.preTax,            'text-indigo-600'],
+              ['Adjusted Gross Income (AGI)',    summary.agi,                'font-semibold text-slate-800'],
+              [summary.useItemized?'Itemized Deductions':'Standard Deduction', -summary.dedUsed, 'text-indigo-600'],
+              ['Taxable Income',                 summary.taxable,            'font-semibold text-slate-800'],
+              ['Estimated Federal Tax',          summary.fedTax,             'font-bold text-rose-500 text-base'],
+            ].map(([label, val, cls],i)=>(
+              <div key={i} className={`flex justify-between items-center py-1.5 border-b border-slate-50 ${i===4||i===5?'border-t border-slate-200 mt-1':''}` }>
+                <span className="text-slate-500">{label}</span>
+                <span className={cls}>{val<0?`(${fmt(-val)})`:fmt(val)}</span>
+              </div>
+            ))}
+          </div>
+          {summary.useItemized
+            ? <div className="mt-3 text-xs bg-emerald-50 text-emerald-700 rounded-lg px-3 py-2">✓ Itemizing saves you {fmt(summary.totalItemized - summary.stdDed)} vs the standard deduction</div>
+            : <div className="mt-3 text-xs bg-slate-50 text-slate-500 rounded-lg px-3 py-2">Using standard deduction ({fmt(summary.stdDed)}). Add more deductions to compare.</div>
+          }
+        </div>
+      </div>
+
+      {top.length > 0 && (
+        <div>
+          <div className="flex items-center justify-between mb-3">
+            <h3 className="font-semibold text-slate-700">Top Savings Opportunities</h3>
+            <button onClick={()=>setView('analysis')} className="text-indigo-600 text-sm hover:underline">View all →</button>
+          </div>
+          <div className="space-y-3">
+            {top.map(o=><OppCard key={o.id} opp={o}/>)}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Income({income, onAdd, onDelete}) {
+  const total = income.reduce((s,r)=>s+r.amount,0);
+  const bycat = income.reduce((a,r)=>{ a[r.category]=(a[r.category]||0)+r.amount; return a; },{});
+  return (
+    <div className="space-y-5">
+      <div>
+        <h1 className="text-2xl font-bold text-slate-800">Income</h1>
+        <p className="text-slate-500 text-sm mt-1">Track all sources of income for 2025</p>
+      </div>
+      <AddForm cats={INCOME_CATS} onAdd={onAdd} placeholder="e.g. Day job salary, Consulting client"/>
+      {Object.keys(bycat).length > 0 && (
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+          {Object.entries(bycat).map(([cat,amt])=>(
+            <div key={cat} className="card p-3 text-center">
+              <div className="text-xs text-slate-400 mb-1">{catLabel(INCOME_CATS,cat)}</div>
+              <div className="font-bold text-indigo-600">{fmt(amt)}</div>
+            </div>
+          ))}
+        </div>
+      )}
+      <div className="card p-5">
+        <div className="flex justify-between items-center mb-4">
+          <h3 className="font-semibold text-slate-700">Income Entries</h3>
+          <span className="font-bold text-slate-800">{fmt(total)}</span>
+        </div>
+        {income.length === 0
+          ? <p className="text-slate-400 text-sm text-center py-8">No income entries yet. Add one above.</p>
+          : income.map(e=><EntryRow key={e.id} entry={e} cats={INCOME_CATS} onDelete={onDelete}/>)
+        }
+      </div>
+    </div>
+  );
+}
+
+function Deductions({deductions, summary, onAdd, onDelete}) {
+  const total = deductions.reduce((s,r)=>s+r.amount,0);
+  const std = summary ? summary.stdDed : 15000;
+  const diff = total - std;
+  return (
+    <div className="space-y-5">
+      <div>
+        <h1 className="text-2xl font-bold text-slate-800">Deductions</h1>
+        <p className="text-slate-500 text-sm mt-1">Track itemized deductions — we'll compare to the standard deduction automatically</p>
+      </div>
+
+      <div className={`card p-4 flex items-center gap-4 ${diff>=0?'border border-emerald-200 bg-emerald-50':'border border-slate-200'}`}>
+        <div className="flex-1">
+          <div className="text-sm font-medium text-slate-700">Standard Deduction: {fmt(std)}</div>
+          <div className="text-sm text-slate-500 mt-0.5">Your Itemized Total: {fmt(total)}</div>
+        </div>
+        {diff >= 0
+          ? <div className="text-emerald-600 font-bold text-right">
+              <div>+{fmt(diff)}</div>
+              <div className="text-xs font-normal">above standard</div>
+            </div>
+          : <div className="text-slate-400 text-right">
+              <div>{fmt(-diff)}</div>
+              <div className="text-xs">short of standard</div>
+            </div>
+        }
+      </div>
+
+      {diff < 0 && diff > -std*0.35 && (
+        <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 text-sm text-amber-700">
+          <strong>Bunching opportunity:</strong> You're {fmt(-diff)} away from beating the standard deduction. Consider prepaying expenses or doubling up charitable donations this year.
+        </div>
+      )}
+
+      <AddForm cats={DED_CATS} onAdd={onAdd} placeholder="e.g. Mortgage interest, Charitable donation"/>
+
+      <div className="card p-5">
+        <div className="flex justify-between items-center mb-4">
+          <h3 className="font-semibold text-slate-700">Deduction Entries</h3>
+          <span className="font-bold text-slate-800">{fmt(total)}</span>
+        </div>
+        {deductions.length === 0
+          ? <p className="text-slate-400 text-sm text-center py-8">No deductions yet. Add itemized deductions above.</p>
+          : deductions.map(e=><EntryRow key={e.id} entry={e} cats={DED_CATS} onDelete={onDelete}/>)
+        }
+      </div>
+    </div>
+  );
+}
+
+function Profile({profile, onSave}) {
+  const [form, setForm] = useState(null);
+  const [saved, setSaved] = useState(false);
+
+  useEffect(() => { if (profile) setForm({...profile}); }, [profile]);
+
+  if (!form) return <div className="text-center py-20 text-slate-400">Loading…</div>;
+
+  const set = (k,v) => setForm(f=>({...f,[k]:v}));
+
+  async function submit(e) {
+    e.preventDefault();
+    await onSave(form);
+    setSaved(true);
+    setTimeout(()=>setSaved(false), 2000);
+  }
+
+  const limit401k = form.age >= 60 && form.age <= 63 ? 34750 : form.age >= 50 ? 31000 : 23500;
+  const maxIRA = form.age >= 50 ? 8000 : 7000;
+  const maxHSA = form.filing_status === 'married' ? 8550 : 4300;
+
+  return (
+    <div className="space-y-5 max-w-2xl">
+      <div>
+        <h1 className="text-2xl font-bold text-slate-800">Profile & Settings</h1>
+        <p className="text-slate-500 text-sm mt-1">Your filing details and pre-tax contribution tracking</p>
+      </div>
+      <form onSubmit={submit} className="space-y-4">
+        <div className="card p-5 space-y-4">
+          <h3 className="font-semibold text-slate-700">Filing Information</h3>
+          <div className="grid grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-medium text-slate-500 mb-1">Filing Status</label>
+              <select value={form.filing_status} onChange={e=>set('filing_status',e.target.value)}
+                className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm bg-white">
+                <option value="single">Single</option>
+                <option value="married">Married Filing Jointly</option>
+                <option value="hoh">Head of Household</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-500 mb-1">Age</label>
+              <input type="number" min="18" max="100" value={form.age} onChange={e=>set('age',+e.target.value)}
+                className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm"/>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-500 mb-1">State</label>
+              <input value={form.state} onChange={e=>set('state',e.target.value)}
+                className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm" placeholder="CA"/>
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-x-4">
+            <label className="flex items-center gap-2 text-sm text-slate-600 cursor-pointer">
+              <input type="checkbox" checked={!!form.self_employed} onChange={e=>set('self_employed',e.target.checked)}
+                className="w-4 h-4 rounded text-indigo-600"/>
+              Self-employed / Freelancer
+            </label>
+            <label className="flex items-center gap-2 text-sm text-slate-600 cursor-pointer">
+              <input type="checkbox" checked={!!form.has_hdhp} onChange={e=>set('has_hdhp',e.target.checked)}
+                className="w-4 h-4 rounded text-indigo-600"/>
+              Have High-Deductible Health Plan (HDHP)
+            </label>
+          </div>
+        </div>
+
+        <div className="card p-5 space-y-4">
+          <h3 className="font-semibold text-slate-700">Pre-Tax Contributions (2025)</h3>
+          <p className="text-xs text-slate-400">These reduce your taxable income directly. Enter what you've already contributed.</p>
+          {[
+            {key:'contrib_401k', label:'401(k) / 403(b)', max:limit401k, hint:`Limit: ${fmt(limit401k)}`},
+            {key:'contrib_ira',  label:'Traditional IRA', max:maxIRA,    hint:`Limit: ${fmt(maxIRA)}`},
+            {key:'contrib_hsa',  label:'HSA',             max:maxHSA,    hint:`Limit: ${fmt(maxHSA)} · requires HDHP`},
+          ].map(({key,label,max,hint})=>(
+            <div key={key}>
+              <div className="flex justify-between items-center mb-1">
+                <label className="text-xs font-medium text-slate-500">{label}</label>
+                <span className="text-xs text-slate-400">{hint}</span>
+              </div>
+              <div className="flex items-center gap-3">
+                <input type="number" min="0" max={max} step="100" value={form[key]}
+                  onChange={e=>set(key,Math.min(+e.target.value,max))}
+                  className="flex-1 border border-slate-200 rounded-lg px-3 py-2 text-sm"/>
+                <div className="w-32 bg-slate-100 rounded-full h-2">
+                  <div className="bg-indigo-500 h-2 rounded-full transition-all"
+                    style={{width:Math.min(100,(form[key]/max*100))+'%'}}/>
+                </div>
+                <span className="text-xs text-slate-500 w-10 text-right">{Math.round(form[key]/max*100)}%</span>
+              </div>
+            </div>
+          ))}
+        </div>
+
+        <button type="submit"
+          className={`w-full py-3 rounded-xl font-semibold text-white transition-colors ${saved?'bg-emerald-500':'bg-indigo-600 hover:bg-indigo-700'}`}>
+          {saved ? '✓ Saved!' : 'Save Profile'}
+        </button>
+      </form>
+    </div>
+  );
+}
+
+function Analysis({summary}) {
+  if (!summary) return <div className="text-center py-20 text-slate-400">Loading…</div>;
+  if (!summary.grossIncome) return (
+    <div className="card p-12 text-center">
+      <div className="text-4xl mb-3">📊</div>
+      <div className="text-slate-600 font-medium">Add income to see your tax analysis</div>
+      <div className="text-slate-400 text-sm mt-1">Go to Income and add your income sources to get started.</div>
+    </div>
+  );
+
+  const byPriority = {
+    high: summary.opportunities.filter(o=>o.priority==='high'),
+    medium: summary.opportunities.filter(o=>o.priority==='medium'),
+    low: summary.opportunities.filter(o=>o.priority==='low'),
+  };
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-2xl font-bold text-slate-800">Tax Analysis</h1>
+        <p className="text-slate-500 text-sm mt-1">Full breakdown and all savings opportunities</p>
+      </div>
+
+      <div className="card p-5">
+        <h3 className="font-semibold text-slate-700 mb-4">Tax Bracket Breakdown</h3>
+        <BracketBar brackets={summary.brackets}/>
+        <div className="mt-4 grid grid-cols-2 gap-4 pt-4 border-t border-slate-100">
+          <div className="text-center">
+            <div className="text-2xl font-bold text-rose-500">{pct(summary.effRate)}</div>
+            <div className="text-xs text-slate-400 mt-1">Effective Tax Rate</div>
+            <div className="text-xs text-slate-500">You keep {pct(1-summary.effRate)} of gross income</div>
+          </div>
+          <div className="text-center">
+            <div className="text-2xl font-bold text-amber-500">{pct(summary.marginalRate)}</div>
+            <div className="text-xs text-slate-400 mt-1">Marginal Rate</div>
+            <div className="text-xs text-slate-500">Each extra $1,000 costs {fmt(summary.marginalRate*1000)} in tax</div>
+          </div>
+        </div>
+      </div>
+
+      <div>
+        <div className="flex justify-between items-center mb-3">
+          <h3 className="font-semibold text-slate-700">All Savings Opportunities</h3>
+          {summary.potentialSavings > 0 && (
+            <div className="text-emerald-600 font-bold">{fmt(summary.potentialSavings)} identifiable savings</div>
+          )}
+        </div>
+
+        {Object.entries(byPriority).map(([priority, opps]) => opps.length > 0 && (
+          <div key={priority} className="mb-5">
+            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">
+              {priority === 'high' ? '🔴' : priority === 'medium' ? '🟡' : '🟢'} {priority} priority
+            </h4>
+            <div className="space-y-3">
+              {opps.map(o=><OppCard key={o.id} opp={o}/>)}
+            </div>
+          </div>
+        ))}
+      </div>
+
+      <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 text-xs text-amber-700">
+        <strong>Disclaimer:</strong> This app provides federal income tax estimates only. It does not account for state taxes, AMT, NIIT, self-employment tax, or all phase-outs. Consult a CPA or tax professional before making financial decisions.
+      </div>
+    </div>
+  );
+}
+
+// ── App Root ───────────────────────────────────────────────────────────────
+function App() {
+  const [view, setView] = useState('dashboard');
+  const [income, setIncome] = useState([]);
+  const [deductions, setDeductions] = useState([]);
+  const [profile, setProfile] = useState(null);
+  const [summary, setSummary] = useState(null);
+
+  const loadSummary = useCallback(async () => {
+    try { setSummary(await api('/api/summary')); } catch(_){}
+  }, []);
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const [inc, ded, prof] = await Promise.all([
+          api('/api/income'), api('/api/deductions'), api('/api/profile'),
+        ]);
+        setIncome(inc); setDeductions(ded); setProfile(prof);
+        await loadSummary();
+      } catch(e) { console.error(e); }
+    })();
+  }, []);
+
+  async function addIncome(data) {
+    const entry = await api('/api/income','POST',data);
+    setIncome(prev=>[entry,...prev]);
+    await loadSummary();
+  }
+  async function deleteIncome(id) {
+    await api(`/api/income/${id}`,'DELETE');
+    setIncome(prev=>prev.filter(r=>r.id!==id));
+    await loadSummary();
+  }
+  async function addDeduction(data) {
+    const entry = await api('/api/deductions','POST',data);
+    setDeductions(prev=>[entry,...prev]);
+    await loadSummary();
+  }
+  async function deleteDeduction(id) {
+    await api(`/api/deductions/${id}`,'DELETE');
+    setDeductions(prev=>prev.filter(r=>r.id!==id));
+    await loadSummary();
+  }
+  async function saveProfile(data) {
+    const p = await api('/api/profile','PUT',data);
+    setProfile(p);
+    await loadSummary();
+  }
+
+  return (
+    <div className="flex min-h-screen">
+      <Sidebar view={view} setView={setView}/>
+      <main className="ml-56 flex-1 p-8 max-w-5xl">
+        {view==='dashboard'  && <Dashboard summary={summary} setView={setView}/>}
+        {view==='income'     && <Income income={income} onAdd={addIncome} onDelete={deleteIncome}/>}
+        {view==='deductions' && <Deductions deductions={deductions} summary={summary} onAdd={addDeduction} onDelete={deleteDeduction}/>}
+        {view==='profile'    && <Profile profile={profile} onSave={saveProfile}/>}
+        {view==='analysis'   && <Analysis summary={summary}/>}
+      </main>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App/>);
+</script>
+</body>
+</html>
